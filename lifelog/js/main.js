@@ -1,8 +1,9 @@
 // =========================================================================
 // アプリケーション全体のエントリーポイントとルーター
 // =========================================================================
-import { saveLog, getLogsByType, deleteLog } from './db.js';
+import { saveLog, getLogsByType, deleteLog, importDiaryEntries } from './db.js?v=2.4';
 import { initAuth, requestAuth, executeSync, isAuthenticated } from './auth.js';
+import { readDiaryFile } from './diary-import.js?v=2.4';
 
 // 各画面の構造
 const views = {
@@ -18,6 +19,16 @@ const views = {
       </div>
       <button class="btn btn-primary" id="btn-save-diary">保存する</button>
     </div>
+    <details class="card diary-import">
+      <summary>10年日記から取り込む</summary>
+      <div class="input-group">
+        <label class="input-label" for="diary-import-file">書き出したテキストファイル（.txt）</label>
+        <input type="file" id="diary-import-file" accept=".txt,text/plain" class="input-field" />
+      </div>
+      <p id="diary-import-status" role="status"></p>
+      <ol id="diary-import-preview" class="diary-import-preview" hidden></ol>
+      <button type="button" class="btn btn-primary" id="btn-import-diary" hidden>取り込む</button>
+    </details>
     <!-- 過去の日記リスト表示領域 -->
     <div id="list-container" class="list-container">
       <div class="empty-state">
@@ -168,6 +179,10 @@ const viewTitles = {
   book: '読書'
 };
 
+function formatDiaryDate({ date, time, holiday }) {
+  return [date, time, holiday].filter(Boolean).join(' ');
+}
+
 // =========================================================================
 // DOM要素の取得
 // =========================================================================
@@ -225,6 +240,7 @@ async function refreshList(viewName) {
 
   try {
     const logs = await getLogsByType(viewName);
+    if (!listContainer.isConnected) return;
 
     // ======== グラフの描画処理 ========
     if (viewName === 'weight') {
@@ -257,11 +273,10 @@ async function refreshList(viewName) {
     // データタイプ別のリストレンダリング
     logs.forEach(log => {
       html += '<div class="card list-item" style="position: relative;">';
-      html += `<div style="font-size: 0.8rem; color: var(--color-text-secondary); margin-bottom: 4px;">${log.date}</div>`;
+      html += `<div class="list-item-date" style="font-size: 0.8rem; color: var(--color-text-secondary); margin-bottom: 4px;">${viewName === 'diary' ? '' : log.date}</div>`;
 
       if (viewName === 'diary') {
-        const text = log.content ? log.content.replace(/\n/g, '<br>') : '';
-        html += `<div style="font-size: 1rem;">${text}</div>`;
+        html += '<div class="diary-entry-content"></div>';
       } else if (viewName === 'weight') {
         html += `<div style="font-size: 1.2rem; font-weight: bold;">${log.weight} kg</div>`;
       } else if (viewName === 'money') {
@@ -311,6 +326,13 @@ async function refreshList(viewName) {
     });
 
     listContainer.innerHTML = html;
+    if (viewName === 'diary') {
+      listContainer.querySelectorAll('.list-item').forEach((item, index) => {
+        const entry = logs[index];
+        item.querySelector('.list-item-date').textContent = formatDiaryDate(entry);
+        item.querySelector('.diary-entry-content').textContent = entry.content ?? '';
+      });
+    }
 
     // 削除ボタンのイベント登録
     document.querySelectorAll('.btn-delete').forEach(btn => {
@@ -328,8 +350,77 @@ async function refreshList(viewName) {
   }
 }
 
+function initDiaryImport() {
+  const fileInput = document.getElementById('diary-import-file');
+  const status = document.getElementById('diary-import-status');
+  const preview = document.getElementById('diary-import-preview');
+  const importButton = document.getElementById('btn-import-diary');
+  let entries = [];
+
+  fileInput.addEventListener('change', async () => {
+    const [file] = fileInput.files;
+    entries = [];
+    preview.replaceChildren();
+    preview.hidden = true;
+    importButton.hidden = true;
+    status.textContent = '';
+    if (!file) return;
+
+    fileInput.disabled = true;
+    status.textContent = 'ファイルを読み込み中…';
+    try {
+      entries = await readDiaryFile(file);
+      const count = Math.min(entries.length, 3);
+      status.textContent = `${entries.length}件の日記が見つかりました。先頭${count}件を表示しています。`;
+      for (const entry of entries.slice(0, count)) {
+        const { date, time, content } = entry;
+        const item = document.createElement('li');
+        const heading = document.createElement('time');
+        heading.dateTime = time ? `${date}T${time}` : date;
+        heading.textContent = formatDiaryDate(entry);
+        const body = document.createElement('div');
+        body.className = 'diary-entry-content';
+        body.textContent = content.length > 160 ? `${content.slice(0, 160)}…` : content;
+        item.append(heading, body);
+        preview.append(item);
+      }
+      preview.hidden = false;
+      importButton.hidden = false;
+    } catch (error) {
+      status.textContent = error.message;
+      fileInput.value = '';
+    } finally {
+      fileInput.disabled = false;
+    }
+  });
+
+  importButton.addEventListener('click', async () => {
+    if (!entries.length || importButton.disabled) return;
+    importButton.disabled = true;
+    fileInput.disabled = true;
+    status.textContent = '日記を取り込み中…';
+    try {
+      const { imported, skipped } = await importDiaryEntries(entries);
+      status.textContent = `${imported}件を取り込みました。${skipped ? `重複${skipped}件をスキップしました。` : ''}`;
+      entries = [];
+      fileInput.value = '';
+      preview.replaceChildren();
+      preview.hidden = true;
+      importButton.hidden = true;
+      if (currentView === 'diary') refreshList('diary');
+    } catch {
+      status.textContent = '日記を保存できませんでした。もう一度お試しください。';
+    } finally {
+      importButton.disabled = false;
+      fileInput.disabled = false;
+    }
+  });
+}
+
 // 画面ごとのイベントリスナーを登録する仕組み
 function initViewLogic(viewName) {
+  if (viewName === 'diary') initDiaryImport();
+
   // 日付フィールドがある場合は今日の日付をデフォルトセット
   const dateInputs = document.querySelectorAll('input[type="date"]');
   dateInputs.forEach(input => {
@@ -408,7 +499,7 @@ function initViewLogic(viewName) {
         await saveLog(data);
 
         // 入力フォームをクリア（日付以外）
-        document.querySelectorAll('.input-field').forEach(input => {
+        saveBtn.closest('.card').querySelectorAll('.input-field').forEach(input => {
           if (input.type !== 'date' && input.type !== 'select-one') {
             input.value = '';
           }

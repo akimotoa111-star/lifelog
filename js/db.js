@@ -61,6 +61,44 @@ export async function saveLog(data) {
     });
 }
 
+// 同じ記録の再取り込みをスキップし、1回のトランザクションで保存する。
+export async function importDiaryEntries(entries) {
+    const encoder = new TextEncoder();
+    const timestamp = Date.now();
+    const logs = await Promise.all(entries.map(async entry => {
+        const { date, content, time, holiday } = entry;
+        const identity = time || holiday ? [date, content, time, holiday] : [date, content];
+        const key = encoder.encode(JSON.stringify(identity));
+        const digest = await crypto.subtle.digest('SHA-256', key);
+        const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        return { ...entry, id: `tenyear_${hash}`, type: 'diary', timestamp };
+    }));
+
+    const db = await initDB();
+    try {
+        return await new Promise((resolve, reject) => {
+            const transaction = db.transaction(['logs'], 'readwrite');
+            const store = transaction.objectStore('logs');
+            let imported = 0;
+
+            transaction.oncomplete = () => resolve({ imported, skipped: logs.length - imported });
+            transaction.onabort = () => reject(transaction.error);
+
+            for (const log of logs) {
+                const request = store.add(log);
+                request.onsuccess = () => { imported += 1; };
+                request.onerror = event => {
+                    if (request.error.name === 'ConstraintError') {
+                        event.preventDefault();
+                    }
+                };
+            }
+        });
+    } finally {
+        db.close();
+    }
+}
+
 // 指定したタイプのデータを全件取得（日付の降順）
 export async function getLogsByType(type) {
     const db = await initDB();

@@ -269,6 +269,48 @@ textarea.input-field {
   color: var(--color-bg);
 }
 
+.diary-import summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.diary-import[open] summary,
+.diary-import-preview {
+  margin-bottom: var(--space-md);
+}
+
+.diary-import [role="status"]:not(:empty) {
+  margin-bottom: var(--space-sm);
+  font-size: 0.9rem;
+}
+
+.diary-import-preview {
+  padding-left: var(--space-lg);
+}
+
+.diary-import-preview li + li {
+  margin-top: var(--space-sm);
+}
+
+.diary-import-preview time {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.diary-import .btn[hidden] {
+  display: none;
+}
+
+.diary-import .btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.diary-entry-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* 表示内容が空の時のメッセージ */
 .empty-state {
   display: flex;
